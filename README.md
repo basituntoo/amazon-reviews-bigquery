@@ -1,13 +1,10 @@
-
 # Amazon Reviews Data Warehouse — BigQuery
 
-A Data Engineering case study building an analytical data warehouse using Google BigQuery, SQL, and the Bronze-Silver-Gold (Medallion) architecture.
+A Data Engineering case study building an analytical data warehouse using Google BigQuery, Python, SQL, and the Bronze-Silver-Gold (Medallion) architecture.
 
 ## Project Overview
 
-This project transforms Amazon customer reviews and product metadata into a structured data warehouse for business analysis.
-
-The warehouse supports analysis of customer ratings across product categories and brands over time.
+This project transforms Amazon customer reviews and product metadata into a structured data warehouse for business analysis. It supports monthly rating analysis by product category and brand.
 
 ## Dataset
 
@@ -20,25 +17,25 @@ The project uses the Amazon Reviews — Clothing, Shoes and Jewelry dataset.
 
 ## Technology Stack
 
-- Google BigQuery
-- SQL
-- Google Cloud
-- Git and GitHub
+- Python — reusable CSV validation and Bronze batch ingestion
+- Google BigQuery — cloud data warehouse
+- SQL — Silver transformations, dimensional modelling, data quality and analytics
+- Google Cloud CLI — local Application Default Credentials
+- Git and GitHub — version control
 
-## Architecture
+## Ingestion and Architecture
+
+Two local CSV files are validated and loaded into BigQuery Bronze by scripts/bronze/load_bronze_bigquery.py. The loader uses explicit schemas, checks headers and expected row counts, supports quoted newlines, creates missing Bronze tables in an existing dataset, logs its work, and protects populated tables from accidental replacement.
+
+Run the script without arguments for a dry run. Add --load to perform a BigQuery load. The optional --replace-existing flag replaces existing table contents and should only be used when explicitly intended. See docs/setup_and_execution.md before running the loader.
 
 The project follows the Medallion architecture:
 
-### Bronze
-Stores the original source data with minimal changes.
+- **Bronze:** original source records in raw_reviews and raw_product_metadata.
+- **Silver:** standardised reviews and products, plus exploded product-category relationships.
+- **Gold:** Kimball dimensional model for monthly category and brand analysis.
 
-### Silver
-Cleans, standardises and transforms the source data into structured tables.
-
-### Gold
-Implements a Kimball dimensional model for analytical queries.
-
-See [BigQuery Architecture](docs/bigquery_architecture.md).
+See docs/bigquery_architecture.md.
 
 ## Gold Data Warehouse Model
 
@@ -46,56 +43,50 @@ The Gold layer contains:
 
 | Table | Rows | Purpose |
 |---|---:|---|
-| fact_reviews | 278,677 | Review facts |
-| dim_product | 23,033 | Product attributes |
-| dim_category | 2,053 | Product categories |
+| fact_reviews | 278,677 | One row per review; dimension keys and numerical measures |
+| review_details | 278,677 | Reviewer ID, review text and summary, separate from the fact |
+| dim_product | 23,033 | Product attributes including brand |
+| dim_category | 2,053 | Product category paths |
 | dim_date | 2,691 | Calendar attributes |
-| bridge_product_category | 56,381 | Product-category relationships |
+| bridge_product_category | 56,381 | Many-to-many product-category relationships |
 
-The fact table grain is one row per review.
-
-A bridge table handles the many-to-many relationship between products and categories.
+The fact table grain is one row per review. Descriptive text is kept in review_details rather than the fact table. A bridge table handles the many-to-many relationship between products and categories.
 
 ## Business Analytics
 
 The warehouse answers two main business questions:
 
-1. How do average customer ratings change by product category and month?
-2. How do average customer ratings change by brand and month?
+1. How does the average customer rating change by product category and month?
+2. How does the average customer rating change by brand and month?
 
-See the SQL queries in `sql/analytics/`.
+See the SQL queries in sql/analytics/.
 
 ## Data Quality
 
-Five Gold-layer validation checks were performed:
-
-- Duplicate reviews
-- Invalid ratings
-- Missing product keys
-- Missing date keys
-- Invalid product-category relationships
-
-All five checks passed with zero failed records.
+Gold-layer validation covers duplicate reviews, invalid ratings, missing product keys, missing date keys and invalid product-category relationships. The completed dataset passed these five checks with zero failed records.
 
 ## Data Quality Observation
 
-Only 17.11% of product records contain brand information in the original metadata.
-
-Missing brand values are preserved as NULL rather than guessed. Reports display missing brands as `Unknown`.
+Only 17.11% of product records contain brand information in the original metadata. Missing brand values are preserved as NULL rather than guessed. Reports display missing brands as Unknown.
 
 ## Repository Structure
 
-```text
-amazon-reviews-bigquery/
-├── docs/
-├── sql/
-│   ├── bronze/
-│   ├── silver/
-│   ├── gold/
-│   ├── analytics/
-│   └── data_quality/
-└── README.md
-```
+    amazon-reviews-bigquery/
+    ├── docs/
+    ├── scripts/
+    │   └── bronze/
+    │       └── load_bronze_bigquery.py
+    ├── sql/
+    │   ├── bronze/
+    │   ├── silver/
+    │   ├── gold/
+    │   ├── analytics/
+    │   └── data_quality/
+    ├── requirements.txt
+    ├── .gitignore
+    └── README.md
+
+Local source data, logs, virtual environments and credentials are excluded from Git.
 
 ## Project Scope
 
