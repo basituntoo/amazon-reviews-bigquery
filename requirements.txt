@@ -1,0 +1,3 @@
+# Dependencies for the BigQuery Bronze ingestion script
+# Install with: python -m pip install -r requirements.txt
+google-cloud-bigquery>=3.25.0,<4.0.0
