@@ -1,4 +1,3 @@
-
 -- Verify Gold dimensional model row counts
 
 SELECT 'dim_product' AS table_name, COUNT(*) AS total_rows
@@ -22,4 +21,9 @@ FROM `amazon-reviews-data-warehouse.gold.bridge_product_category`
 UNION ALL
 
 SELECT 'fact_reviews', COUNT(*)
-FROM `amazon-reviews-data-warehouse.gold.fact_reviews`;
+FROM `amazon-reviews-data-warehouse.gold.fact_reviews`
+
+UNION ALL
+
+SELECT 'review_details', COUNT(*)
+FROM `amazon-reviews-data-warehouse.gold.review_details`;
