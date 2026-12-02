@@ -1,6 +1,7 @@
 import argparse
 import csv
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from google.cloud import bigquery
 # 1. PROJECT CONFIGURATION
 # --------------------------------------------------
 
-PROJECT_ID = "amazon-reviews-data-warehouse"
+PROJECT_ID = os.getenv("GOOGLE_CLOUD_PROJECT", "amazon-reviews-data-warehouse")
 DATASET_ID = "bronze"
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
