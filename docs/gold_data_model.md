@@ -1,9 +1,10 @@
-
 # Gold Layer — Entity Relationship Diagram
 
 ## Overview
 
-The Gold layer follows a dimensional modelling approach based on a star schema, with an additional bridge table to handle the many-to-many relationship between products and categories.
+The Gold layer follows Kimball dimensional modelling principles.
+
+It contains a central review fact table, supporting dimensions, a bridge table for the many-to-many product-category relationship, and a separate table for descriptive review information.
 
 ## Entity Relationship Diagram
 
@@ -12,6 +13,7 @@ erDiagram
 
     DIM_PRODUCT ||--o{ FACT_REVIEWS : has
     DIM_DATE ||--o{ FACT_REVIEWS : records
+    FACT_REVIEWS ||--|| REVIEW_DETAILS : describes
     DIM_PRODUCT ||--o{ BRIDGE_PRODUCT_CATEGORY : belongs_to
     DIM_CATEGORY ||--o{ BRIDGE_PRODUCT_CATEGORY : contains
 
@@ -47,13 +49,17 @@ erDiagram
     }
 
     FACT_REVIEWS {
-        INT64 source_review_id
+        INT64 source_review_id PK
         INT64 product_key FK
         INT64 date_key FK
-        STRING reviewer_id
         FLOAT64 rating
         INT64 helpful_votes
         INT64 total_votes
+    }
+
+    REVIEW_DETAILS {
+        INT64 source_review_id PK
+        STRING reviewer_id
         STRING review_text
         STRING summary
     }
@@ -68,9 +74,10 @@ erDiagram
 
 | Table | Purpose |
 |---|---|
-| `fact_reviews` | Stores one record per customer review |
-| `dim_product` | Stores product attributes |
-| `dim_date` | Provides calendar attributes for analysis |
+| `fact_reviews` | Stores one record per customer review, including numerical measures and dimension keys |
+| `review_details` | Stores reviewer identifiers, review text and summaries |
+| `dim_product` | Stores product attributes such as title, brand and price |
+| `dim_date` | Provides calendar attributes for time-based analysis |
 | `dim_category` | Stores the product category hierarchy |
 | `bridge_product_category` | Connects products to multiple categories |
 
@@ -78,11 +85,23 @@ erDiagram
 
 The grain of `fact_reviews` is one row per customer review.
 
-The bridge table contains one row per unique product-category relationship.
+The grain of `review_details` is one row per customer review.
+
+The grain of `bridge_product_category` is one row per unique product-category relationship.
+
+`source_review_id` links `fact_reviews` to `review_details`.
+
+## Design decisions
+
+- Numerical review measures are kept in the fact table.
+- Descriptive review information is stored separately.
+- Surrogate keys connect facts to product and date dimensions.
+- The bridge table handles the many-to-many relationship between products and categories.
+- Missing brand information is preserved rather than guessed.
 
 ## Business questions supported
 
-- What is the average rating per category per month?
-- How do brand ratings change over time?
-- How many reviews does each product receive?
-- Which categories receive the highest or lowest ratings?
+1. What is the average review rating per product category per month?
+2. How do average review ratings change by brand and month?
+
+The model also supports product-level review counts and rating analysis.
