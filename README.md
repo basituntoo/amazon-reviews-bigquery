@@ -19,7 +19,7 @@ The project uses the Amazon Reviews — Clothing, Shoes and Jewelry dataset.
 
 ## Technology Stack
 
-- Python — reusable CSV validation and Bronze batch ingestion
+- Python — reusable CSV validation and incremental Bronze ingestion
 - Google BigQuery — cloud data warehouse
 - SQL — Silver transformations, dimensional modelling, data quality and analytics
 - Google Cloud CLI — local Application Default Credentials
@@ -27,9 +27,9 @@ The project uses the Amazon Reviews — Clothing, Shoes and Jewelry dataset.
 
 ## Ingestion and Architecture
 
-Two local CSV files are validated and loaded into BigQuery Bronze by scripts/bronze/load_bronze_bigquery.py. The loader uses explicit schemas, checks headers and expected row counts, supports quoted newlines, creates missing Bronze tables in an existing dataset, logs its work, and protects populated tables from accidental replacement.
+Two local CSV files are validated and loaded through staging tables into BigQuery Bronze by scripts/bronze/load_bronze_bigquery.py. The loader uses explicit schemas, checks headers and required keys, supports quoted newlines, and uses BigQuery CREATE OR REPLACE TABLE AS SELECT to combine existing and staged records, deduplicate by business key, and prefer incoming records. This DDL-based upsert is compatible with BigQuery Sandbox, which does not allow MERGE DML. Target tables are physically rebuilt after the existing and staged data are combined; rerunning the same source files should not create duplicate keys.
 
-Run the script without arguments for a dry run. Add --load to perform a BigQuery load. The optional --replace-existing flag replaces existing table contents and should only be used when explicitly intended. See docs/setup_and_execution.md before running the loader.
+Run the script without arguments for a dry run. Add --load to stage and incrementally upsert the source records using CTAS. See docs/setup_and_execution.md before running the loader.
 
 The project follows the Medallion architecture:
 
