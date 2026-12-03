@@ -180,6 +180,23 @@ def build_bigquery_schema(file_config):
     ]
 
 
+def normalize_bigquery_type(field_type):
+    """Return a canonical BigQuery type name for schema comparisons.
+
+    BigQuery exposes some types using aliases, for example INTEGER instead
+    of INT64 and FLOAT instead of FLOAT64. These names represent the same
+    underlying types and must not cause a false schema mismatch.
+    """
+    aliases = {
+        "INTEGER": "INT64",
+        "FLOAT": "FLOAT64",
+        "BOOLEAN": "BOOL",
+        "RECORD": "STRUCT",
+    }
+    normalized_type = field_type.strip().upper()
+    return aliases.get(normalized_type, normalized_type)
+
+
 def check_or_create_destinations(client, replace_existing):
     """Validate existing tables or create missing empty Bronze tables.
 
@@ -210,10 +227,13 @@ def check_or_create_destinations(client, replace_existing):
             logger.info("Created empty Bronze table: %s", table_id)
 
         actual_schema = [
-            (field.name, field.field_type.upper())
+            (field.name, normalize_bigquery_type(field.field_type))
             for field in table.schema
         ]
-        expected_schema = file_config["expected_schema"]
+        expected_schema = [
+            (column_name, normalize_bigquery_type(field_type))
+            for column_name, field_type in file_config["expected_schema"]
+        ]
 
         if actual_schema != expected_schema:
             raise ValueError(
