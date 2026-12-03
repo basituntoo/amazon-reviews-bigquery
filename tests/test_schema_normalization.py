@@ -28,18 +28,22 @@ class BigQueryTypeNormalizationTests(unittest.TestCase):
 
 
 class IncrementalIngestionSqlTests(unittest.TestCase):
-    def test_review_fingerprint_excludes_generated_row_number(self):
+    def test_review_fingerprint_uses_composite_key_not_generated_index(self):
         expression = review_fingerprint("R")
         self.assertIn("R.reviewerID", expression)
         self.assertIn("R.asin", expression)
+        self.assertIn("R.unixReviewTime", expression)
         self.assertNotIn("int64_field_0", expression)
+        self.assertNotIn("R.reviewText", expression)
 
-    def test_review_merge_deduplicates_staging_and_inserts_only_new_rows(self):
+    def test_review_merge_deduplicates_and_updates_changed_attributes(self):
         sql = build_review_merge_sql("test-project")
         self.assertIn("raw_reviews", sql)
         self.assertIn("PARTITION BY _row_hash", sql)
+        self.assertIn("WHEN MATCHED AND", sql)
+        self.assertIn("THEN UPDATE SET", sql)
         self.assertIn("WHEN NOT MATCHED THEN", sql)
-        self.assertNotIn("WHEN MATCHED THEN UPDATE", sql)
+        self.assertNotIn("int64_field_0 = S.int64_field_0", sql)
 
     def test_metadata_merge_uses_asin_and_updates_changed_attributes(self):
         sql = build_metadata_merge_sql("test-project")
