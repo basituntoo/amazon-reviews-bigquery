@@ -1,4 +1,6 @@
-# Amazon Reviews Data Warehouse — BigQuery
+
+
+# Amazon Reviews Data Warehouse  BigQuery
 
 A Data Engineering case study building an analytical data warehouse using Google BigQuery, Python, SQL, and the Bronze-Silver-Gold (Medallion) architecture.
 
