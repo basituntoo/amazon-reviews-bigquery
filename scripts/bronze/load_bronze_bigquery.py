@@ -244,10 +244,9 @@ REVIEW_COLUMNS = [
     "int64_field_0", "reviewerID", "asin", "reviewerName", "helpful",
     "reviewText", "overall", "summary", "unixReviewTime", "reviewTime",
 ]
-REVIEW_FINGERPRINT_COLUMNS = [
-    "reviewerID", "asin", "reviewerName", "helpful", "reviewText",
-    "overall", "summary", "unixReviewTime", "reviewTime",
-]
+# Best available natural review key in this dataset. The source has no
+# documented immutable review ID; the generated CSV index is not stable.
+REVIEW_FINGERPRINT_COLUMNS = ["reviewerID", "asin", "unixReviewTime"]
 METADATA_COLUMNS = [
     "metadataid", "asin", "salesrank", "imurl", "categories",
     "title", "description", "price", "related", "brand",
@@ -268,6 +267,21 @@ def build_review_merge_sql(project_id=PROJECT_ID):
     staging = f"`{project_id}.{DATASET_ID}._stg_raw_reviews`"
     insert_columns = ", ".join(REVIEW_COLUMNS)
     insert_values = ", ".join(f"S.{column}" for column in REVIEW_COLUMNS)
+    immutable_columns = {
+        "int64_field_0", "reviewerID", "asin", "unixReviewTime"
+    }
+    update_columns = [
+        column for column in REVIEW_COLUMNS if column not in immutable_columns
+    ]
+    update_values = ",\n        ".join(
+        f"{column} = S.{column}" for column in update_columns
+    )
+    target_values = ", ".join(
+        f"T.{column} AS {column}" for column in update_columns
+    )
+    source_values = ", ".join(
+        f"S.{column} AS {column}" for column in update_columns
+    )
 
     return f"""
 MERGE {target} AS T
@@ -283,6 +297,12 @@ USING (
     ) = 1
 ) AS S
 ON {review_fingerprint("T")} = S._row_hash
+WHEN MATCHED AND
+    TO_JSON_STRING(STRUCT({target_values}))
+    IS DISTINCT FROM
+    TO_JSON_STRING(STRUCT({source_values}))
+THEN UPDATE SET
+        {update_values}
 WHEN NOT MATCHED THEN
     INSERT ({insert_columns})
     VALUES ({insert_values})
