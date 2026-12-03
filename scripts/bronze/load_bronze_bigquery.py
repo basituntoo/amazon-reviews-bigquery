@@ -409,15 +409,6 @@ def main():
     for file_config, file_path, row_count in inspected_files:
         load_to_staging(client, file_config, file_path, row_count, location)
 
-    review_rows = next(
-        count for config, _, count in inspected_files
-        if config["table"] == "raw_reviews"
-    )
-    metadata_rows = next(
-        count for config, _, count in inspected_files
-        if config["table"] == "raw_product_metadata"
-    )
-
     run_replace(
         client, build_review_replace_sql(), "raw_reviews", location
     )
@@ -427,7 +418,7 @@ def main():
 
     verify_target_tables(client, location)
     logger.info("Amazon Reviews incremental ingestion completed successfully.")
-    logger.info("Bronze tables were atomically rebuilt from existing plus staged records.")
+    logger.info("Bronze tables were rebuilt from existing plus staged records.")
 
 
 if __name__ == "__main__":
