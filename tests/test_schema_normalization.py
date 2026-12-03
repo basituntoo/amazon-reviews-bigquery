@@ -57,6 +57,12 @@ class IncrementalIngestionSqlTests(unittest.TestCase):
         self.assertEqual([item["baseline_rows"] for item in FILES], [278677, 23033])
         self.assertNotIn("expected_rows", FILES[0])
 
+    def test_review_key_requires_timestamp(self):
+        self.assertEqual(
+            FILES[0]["key_columns"],
+            ["reviewerID", "asin", "unixReviewTime"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
