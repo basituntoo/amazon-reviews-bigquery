@@ -11,19 +11,19 @@ The Bronze layer stores the original Amazon source data in BigQuery with minimal
 
 ## Ingestion
 
-The files are ingested by the reusable Python batch loader at scripts/bronze/load_bronze_bigquery.py.
+The files are ingested by the reusable Python staging-and-merge loader at scripts/bronze/load_bronze_bigquery.py.
 
-The loader validates source file existence, exact headers, row structure and expected record counts; uses explicit BigQuery schemas; creates missing Bronze tables in the existing bronze dataset; supports quoted newlines in the metadata CSV; loads the files as BigQuery batch jobs; checks destination schemas and final row counts; logs activity to the console and logs/bronze_ingestion.log; and refuses to overwrite populated tables unless --replace-existing is explicitly supplied.
+The loader validates source file existence, exact headers, row structure and required business keys; uses explicit BigQuery schemas; creates missing Bronze target tables in the existing bronze dataset; loads each source into a reusable staging table; and uses BigQuery MERGE to insert new reviews, prevent repeated review records and upsert product metadata by ASIN. Only staging tables are replaced. Permanent Bronze target tables are never truncated. Activity is logged to the console and logs/bronze_ingestion.log.
 
 Run without arguments for local validation only:
 
     python scripts/bronze/load_bronze_bigquery.py
 
-Run with --load only when the target tables are empty or do not exist:
+Run with --load to stage the files and incrementally merge records into the target tables:
 
     python scripts/bronze/load_bronze_bigquery.py --load
 
-The target BigQuery bronze dataset must already exist. The script does not create datasets.
+The target BigQuery bronze dataset must already exist. The script does not create datasets. Re-running the same input is designed to be safe.
 
 See docs/setup_and_execution.md for authentication and full instructions.
 
