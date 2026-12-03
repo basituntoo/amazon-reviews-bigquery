@@ -91,19 +91,19 @@ When the dry run passes, run:
 
     python scripts/bronze/load_bronze_bigquery.py --load
 
-The loader follows a staging-and-merge process:
+The loader follows a staging-and-replacement process compatible with BigQuery Sandbox (which does not permit DML such as MERGE):
 
 1. It validates both source files before connecting to BigQuery.
-2. It checks the existing Bronze target schemas. It creates a missing target table but never truncates an existing target.
+2. It checks the existing Bronze target schemas. It creates a missing target table when needed.
 3. It loads each CSV into a staging table: _stg_raw_reviews and _stg_raw_product_metadata. Only staging tables are replaced on each run.
-4. It merges staged reviews into raw_reviews using a SHA-256 fingerprint of the best available composite review key (reviewerID, asin and unixReviewTime). The generated CSV row number is excluded because it is not a stable identifier. Repeated reviews are not inserted again; changed non-key review attributes are updated, and new reviews are inserted.
-5. It merges product metadata into raw_product_metadata using ASIN. New products are inserted, and changed attributes for an existing ASIN are updated.
-6. It logs the staging counts and BigQuery merge results.
-7. It verifies final target row counts and checks for duplicate review keys and duplicate product ASINs. Existing duplicates are reported for investigation; the loader does not delete existing records.
+4. It combines existing reviews with staged reviews and uses ROW_NUMBER() over the composite key (reviewerID, asin and unixReviewTime) to keep one record. The incoming staged version takes priority when the key already exists. The generated CSV row number is only a deterministic tie-breaker; it is not part of the business key.
+5. It combines existing product metadata with staged metadata and keeps one row per ASIN, preferring the incoming staged version and then the highest metadataid.
+6. It uses CREATE OR REPLACE TABLE AS SELECT to rebuild each Bronze target from the combined, deduplicated records. This is a DDL-based upsert, not a row-level MERGE. It works around the BigQuery Sandbox restriction on DML, but rewrites the target table and can have different cost/performance characteristics from MERGE.
+7. It verifies final target row counts and checks for duplicate review keys and product ASINs. Activity and final counts are logged.
 
 **Safe reruns:** running the same source files again should not insert the same review records a second time. Re-running the same metadata snapshot should not create duplicate ASIN records or update unchanged records.
 
-The staging tables are reusable working tables and contain the most recently loaded source batch. The permanent raw tables are not truncated or replaced by the ingestion script.
+The staging tables are reusable working tables and contain the most recently loaded source batch. The permanent raw tables are replaced by CTAS queries, but each replacement query first unions the existing rows with staged rows and deduplicates them. Do not manually clear the target tables before running ingestion.
 
 The loader requires the bronze dataset to exist. It does not create datasets or rebuild Silver and Gold. After ingestion, run the Bronze verification SQL and then rebuild downstream layers when needed.
 
