@@ -91,6 +91,12 @@ The grain of `bridge_product_category` is one row per unique product-category re
 
 `source_review_id` links `fact_reviews` to `review_details`.
 
+## Source review identifier
+
+In this implementation, `source_review_id` is populated from the source CSV's `int64_field_0` column. This is the row index supplied with the dataset; it is not a documented immutable Amazon review ID. It is unique for the supplied dataset snapshot and is used to link the fact and detail tables. For a production pipeline receiving changing or reordered source extracts, a durable source review ID or a carefully governed stable key would be preferable.
+
+The Bronze ingestion process uses a separate best-available review deduplication key: `reviewerID`, `asin`, and `unixReviewTime`.
+
 ## Design decisions
 
 - Numerical review measures are kept in the fact table.
