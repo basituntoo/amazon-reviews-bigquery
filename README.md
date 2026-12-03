@@ -27,9 +27,9 @@ The project uses the Amazon Reviews — Clothing, Shoes and Jewelry dataset.
 
 ## Ingestion and Architecture
 
-Two local CSV files are validated and loaded through staging tables into BigQuery Bronze by scripts/bronze/load_bronze_bigquery.py. The loader uses explicit schemas, checks headers and required keys, supports quoted newlines, and uses BigQuery MERGE to insert new reviews, avoid duplicate reviews, and update changed product metadata. Re-running the same source files is designed to be safe. Permanent Bronze tables are never truncated by the loader.
+Two local CSV files are validated and loaded through staging tables into BigQuery Bronze by scripts/bronze/load_bronze_bigquery.py. The loader uses explicit schemas, checks headers and required keys, supports quoted newlines, and uses BigQuery CREATE OR REPLACE TABLE AS SELECT to combine existing and staged records, deduplicate by business key, and prefer incoming records. This DDL-based upsert is compatible with BigQuery Sandbox, which does not allow MERGE DML. Target tables are physically rebuilt after the existing and staged data are combined; rerunning the same source files should not create duplicate keys.
 
-Run the script without arguments for a dry run. Add --load to stage and incrementally merge the source records. See docs/setup_and_execution.md before running the loader.
+Run the script without arguments for a dry run. Add --load to stage and incrementally upsert the source records using CTAS. See docs/setup_and_execution.md before running the loader.
 
 The project follows the Medallion architecture:
 
