@@ -96,7 +96,7 @@ The loader follows a staging-and-merge process:
 1. It validates both source files before connecting to BigQuery.
 2. It checks the existing Bronze target schemas. It creates a missing target table but never truncates an existing target.
 3. It loads each CSV into a staging table: _stg_raw_reviews and _stg_raw_product_metadata. Only staging tables are replaced on each run.
-4. It merges staged reviews into raw_reviews. A SHA-256 fingerprint is calculated from the review's content and attributes, excluding the generated CSV row number. Repeated review records are ignored; new records are inserted.
+4. It merges staged reviews into raw_reviews using a SHA-256 fingerprint of the best available composite review key (reviewerID, asin and unixReviewTime). The generated CSV row number is excluded because it is not a stable identifier. Repeated reviews are not inserted again; changed non-key review attributes are updated, and new reviews are inserted.
 5. It merges product metadata into raw_product_metadata using ASIN. New products are inserted, and changed attributes for an existing ASIN are updated.
 6. It logs the staging counts and BigQuery merge results.
 
