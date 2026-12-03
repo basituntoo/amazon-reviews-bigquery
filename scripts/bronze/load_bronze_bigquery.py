@@ -161,7 +161,8 @@ def normalize_bigquery_type(field_type):
 def validate_or_create_target_tables(client):
     """Validate target schemas and create missing empty target tables.
 
-    Existing target rows are never truncated or replaced.
+    Existing target rows are preserved by the replacement query, which unions
+    them with staged rows before deduplicating on the business key.
     """
     destinations = {}
 
@@ -262,109 +263,63 @@ def review_fingerprint(alias):
     return f"TO_HEX(SHA256(TO_JSON_STRING(STRUCT({fields}))))"
 
 
-def build_review_merge_sql(project_id=PROJECT_ID):
+def build_review_replace_sql(project_id=PROJECT_ID):
+    """Build a sandbox-compatible CTAS upsert for review records."""
     target = f"`{project_id}.{DATASET_ID}.raw_reviews`"
     staging = f"`{project_id}.{DATASET_ID}._stg_raw_reviews`"
-    insert_columns = ", ".join(REVIEW_COLUMNS)
-    insert_values = ", ".join(f"S.{column}" for column in REVIEW_COLUMNS)
-    immutable_columns = {
-        "int64_field_0", "reviewerID", "asin", "unixReviewTime"
-    }
-    update_columns = [
-        column for column in REVIEW_COLUMNS if column not in immutable_columns
-    ]
-    update_values = ",\n        ".join(
-        f"{column} = S.{column}" for column in update_columns
-    )
-    target_values = ", ".join(
-        f"T.{column} AS {column}" for column in update_columns
-    )
-    source_values = ", ".join(
-        f"S.{column} AS {column}" for column in update_columns
-    )
 
     return f"""
-MERGE {target} AS T
-USING (
-    SELECT *
-    FROM (
-        SELECT S.*, {review_fingerprint("S")} AS _row_hash
-        FROM {staging} AS S
-    )
-    QUALIFY ROW_NUMBER() OVER (
-        PARTITION BY _row_hash
-        ORDER BY int64_field_0
-    ) = 1
-) AS S
-ON {review_fingerprint("T")} = S._row_hash
-WHEN MATCHED AND
-    TO_JSON_STRING(STRUCT({target_values}))
-    IS DISTINCT FROM
-    TO_JSON_STRING(STRUCT({source_values}))
-THEN UPDATE SET
-        {update_values}
-WHEN NOT MATCHED THEN
-    INSERT ({insert_columns})
-    VALUES ({insert_values})
+CREATE OR REPLACE TABLE {target} AS
+WITH combined AS (
+    SELECT R.*, 0 AS _source_priority
+    FROM {target} AS R
+    UNION ALL
+    SELECT S.*, 1 AS _source_priority
+    FROM {staging} AS S
+)
+SELECT * EXCEPT (_source_priority)
+FROM combined
+QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY reviewerID, asin, unixReviewTime
+    ORDER BY _source_priority DESC, int64_field_0 DESC
+) = 1
 """
 
-
-def build_metadata_merge_sql(project_id=PROJECT_ID):
+def build_metadata_replace_sql(project_id=PROJECT_ID):
+    """Build a sandbox-compatible CTAS upsert for product metadata."""
     target = f"`{project_id}.{DATASET_ID}.raw_product_metadata`"
     staging = f"`{project_id}.{DATASET_ID}._stg_raw_product_metadata`"
-    insert_columns = ", ".join(METADATA_COLUMNS)
-    insert_values = ", ".join(f"S.{column}" for column in METADATA_COLUMNS)
-    update_values = ",\n        ".join(
-        f"{column} = S.{column}"
-        for column in METADATA_COLUMNS
-        if column != "asin"
-    )
-    target_struct = ", ".join(
-        f"T.{column} AS {column}" for column in METADATA_COLUMNS
-    )
-    source_struct = ", ".join(
-        f"S.{column} AS {column}" for column in METADATA_COLUMNS
-    )
 
     return f"""
-MERGE {target} AS T
-USING (
-    SELECT *
-    FROM {staging}
-    QUALIFY ROW_NUMBER() OVER (
-        PARTITION BY asin
-        ORDER BY metadataid DESC
-    ) = 1
-) AS S
-ON T.asin = S.asin
-WHEN MATCHED AND
-    TO_JSON_STRING(STRUCT({target_struct}))
-    IS DISTINCT FROM
-    TO_JSON_STRING(STRUCT({source_struct}))
-THEN UPDATE SET
-        {update_values}
-WHEN NOT MATCHED THEN
-    INSERT ({insert_columns})
-    VALUES ({insert_values})
+CREATE OR REPLACE TABLE {target} AS
+WITH combined AS (
+    SELECT M.*, 0 AS _source_priority
+    FROM {target} AS M
+    UNION ALL
+    SELECT S.*, 1 AS _source_priority
+    FROM {staging} AS S
+)
+SELECT * EXCEPT (_source_priority)
+FROM combined
+QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY asin
+    ORDER BY _source_priority DESC, metadataid DESC
+) = 1
 """
 
-
-def run_merge(client, sql, description, location, staged_rows):
-    logger.info("Starting incremental merge: %s", description)
+def run_replace(client, sql, description, location):
+    """Execute a sandbox-compatible CREATE OR REPLACE TABLE AS SELECT."""
+    logger.info("Starting replacement-based incremental load: %s", description)
     job = client.query(sql, location=location)
     job.result()
 
-    if job.errors:
-        raise RuntimeError(f"Incremental merge failed for {description}: {job.errors}")
-
-    affected_rows = job.num_dml_affected_rows or 0
+    table_id = f"{PROJECT_ID}.{DATASET_ID}.{description}"
+    row_count = client.get_table(table_id).num_rows
     logger.info(
-        "Incremental merge completed: %s | Staged rows: %s | "
-        "Rows inserted or updated: %s",
-        description, staged_rows, affected_rows,
+        "Replacement-based load completed: %s | Final rows: %s | Job: %s",
+        description, row_count, job.job_id,
     )
-    return affected_rows
-
+    return row_count
 
 def verify_target_tables(client, location):
     """Report final row counts and detect pre-existing duplicate business keys.
@@ -413,14 +368,14 @@ def verify_target_tables(client, location):
 def main():
     parser = argparse.ArgumentParser(
         description=(
-            "Validate Amazon Reviews CSV files and incrementally merge "
-            "them into BigQuery Bronze."
+            "Validate Amazon Reviews CSV files and incrementally upsert "
+            "them into BigQuery Bronze using sandbox-compatible CTAS."
         )
     )
     parser.add_argument(
         "--load",
         action="store_true",
-        help="Load staging tables and merge new/changed records into Bronze.",
+        help="Load staging tables and upsert new/changed records into Bronze.",
     )
     args = parser.parse_args()
 
@@ -457,17 +412,16 @@ def main():
         if config["table"] == "raw_product_metadata"
     )
 
-    run_merge(
-        client, build_review_merge_sql(), "raw_reviews", location, review_rows
+    run_replace(
+        client, build_review_replace_sql(), "raw_reviews", location
     )
-    run_merge(
-        client, build_metadata_merge_sql(),
-        "raw_product_metadata", location, metadata_rows,
+    run_replace(
+        client, build_metadata_replace_sql(), "raw_product_metadata", location
     )
 
     verify_target_tables(client, location)
     logger.info("Amazon Reviews incremental ingestion completed successfully.")
-    logger.info("Permanent Bronze target tables were never truncated or replaced.")
+    logger.info("Bronze tables were atomically rebuilt from existing plus staged records.")
 
 
 if __name__ == "__main__":
