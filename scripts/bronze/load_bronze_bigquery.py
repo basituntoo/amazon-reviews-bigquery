@@ -269,7 +269,7 @@ def build_review_replace_sql(project_id=PROJECT_ID):
     staging = f"`{project_id}.{DATASET_ID}._stg_raw_reviews`"
 
     return f"""
-CREATE OR REPLACE TABLE {target} AS
+CREATE TEMP TABLE _combined_reviews AS
 WITH combined AS (
     SELECT R.*, 0 AS _source_priority
     FROM {target} AS R
@@ -282,7 +282,10 @@ FROM combined
 QUALIFY ROW_NUMBER() OVER (
     PARTITION BY reviewerID, asin, unixReviewTime
     ORDER BY _source_priority DESC, int64_field_0 DESC
-) = 1
+) = 1;
+
+CREATE OR REPLACE TABLE {target} AS
+SELECT * FROM _combined_reviews
 """
 
 def build_metadata_replace_sql(project_id=PROJECT_ID):
@@ -291,7 +294,7 @@ def build_metadata_replace_sql(project_id=PROJECT_ID):
     staging = f"`{project_id}.{DATASET_ID}._stg_raw_product_metadata`"
 
     return f"""
-CREATE OR REPLACE TABLE {target} AS
+CREATE TEMP TABLE _combined_product_metadata AS
 WITH combined AS (
     SELECT M.*, 0 AS _source_priority
     FROM {target} AS M
@@ -304,7 +307,10 @@ FROM combined
 QUALIFY ROW_NUMBER() OVER (
     PARTITION BY asin
     ORDER BY _source_priority DESC, metadataid DESC
-) = 1
+) = 1;
+
+CREATE OR REPLACE TABLE {target} AS
+SELECT * FROM _combined_product_metadata
 """
 
 def run_replace(client, sql, description, location):
