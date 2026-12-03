@@ -8,40 +8,23 @@ from pathlib import Path
 from google.api_core.exceptions import NotFound
 from google.cloud import bigquery
 
-
-# --------------------------------------------------
-# 1. PROJECT CONFIGURATION
-# --------------------------------------------------
-
 PROJECT_ID = os.getenv("GOOGLE_CLOUD_PROJECT", "amazon-reviews-data-warehouse")
 DATASET_ID = "bronze"
-
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 RAW_DATA_DIR = PROJECT_ROOT / "data" / "raw"
 LOG_DIR = PROJECT_ROOT / "logs"
 LOG_FILE = LOG_DIR / "bronze_ingestion.log"
 
-
-# --------------------------------------------------
-# 2. SOURCE FILES, EXPECTED COUNTS AND SCHEMAS
-# --------------------------------------------------
-
 FILES = [
     {
         "name": "reviews_Clothing_Shoes_and_Jewelry_5.csv",
         "table": "raw_reviews",
-        "expected_rows": 278677,
+        "staging_table": "_stg_raw_reviews",
+        "baseline_rows": 278677,
+        "key_columns": ["reviewerID", "asin"],
         "expected_headers": [
-            "",
-            "reviewerID",
-            "asin",
-            "reviewerName",
-            "helpful",
-            "reviewText",
-            "overall",
-            "summary",
-            "unixReviewTime",
-            "reviewTime",
+            "", "reviewerID", "asin", "reviewerName", "helpful",
+            "reviewText", "overall", "summary", "unixReviewTime", "reviewTime",
         ],
         "expected_schema": [
             ("int64_field_0", "INT64"),
@@ -59,18 +42,12 @@ FILES = [
     {
         "name": "metadata_category_clothing_shoes_and_jewelry_only.csv",
         "table": "raw_product_metadata",
-        "expected_rows": 23033,
+        "staging_table": "_stg_raw_product_metadata",
+        "baseline_rows": 23033,
+        "key_columns": ["asin"],
         "expected_headers": [
-            "metadataid",
-            "asin",
-            "salesrank",
-            "imurl",
-            "categories",
-            "title",
-            "description",
-            "price",
-            "related",
-            "brand",
+            "metadataid", "asin", "salesrank", "imurl", "categories",
+            "title", "description", "price", "related", "brand",
         ],
         "expected_schema": [
             ("metadataid", "INT64"),
@@ -88,13 +65,8 @@ FILES = [
 ]
 
 
-# --------------------------------------------------
-# 3. LOGGING
-# --------------------------------------------------
-
 def configure_logging():
     LOG_DIR.mkdir(parents=True, exist_ok=True)
-
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s | %(levelname)s | %(message)s",
@@ -105,24 +77,17 @@ def configure_logging():
         force=True,
     )
 
-    return logging.getLogger(__name__)
-
 
 logger = logging.getLogger(__name__)
 
 
-# --------------------------------------------------
-# 4. VALIDATE AND COUNT CSV RECORDS
-# --------------------------------------------------
-
 def inspect_csv(file_config):
+    """Validate a source CSV; baseline row counts are informational only."""
     file_path = RAW_DATA_DIR / file_config["name"]
-
     if not file_path.is_file():
         raise FileNotFoundError(f"Source file not found: {file_path}")
 
     logger.info("Inspecting file: %s", file_path.name)
-
     row_count = 0
 
     with file_path.open("r", encoding="utf-8-sig", newline="") as csv_file:
@@ -136,42 +101,43 @@ def inspect_csv(file_config):
                 f"Found: {headers}"
             )
 
-        expected_columns = len(headers)
+        key_indexes = [
+            headers.index(column_name)
+            for column_name in file_config["key_columns"]
+        ]
 
         for record_number, row in enumerate(reader, start=1):
-            if len(row) != expected_columns:
+            if len(row) != len(headers):
                 raise ValueError(
                     f"Invalid column count in {file_path.name}, "
-                    f"CSV record {record_number}: expected "
-                    f"{expected_columns}, got {len(row)}"
+                    f"CSV record {record_number}: expected {len(headers)}, "
+                    f"got {len(row)}"
                 )
+
+            for column_name, column_index in zip(
+                file_config["key_columns"], key_indexes
+            ):
+                if not row[column_index].strip():
+                    raise ValueError(
+                        f"Missing required key '{column_name}' in "
+                        f"{file_path.name}, CSV record {record_number}"
+                    )
             row_count += 1
 
-    logger.info(
-        "CSV structure valid: %s | Records: %s",
-        file_path.name,
-        row_count,
-    )
+    if row_count == 0:
+        raise ValueError(f"Source file contains no data records: {file_path.name}")
 
-    expected_rows = file_config["expected_rows"]
-    if row_count != expected_rows:
-        raise ValueError(
-            f"Record-count mismatch in {file_path.name}. "
-            f"Expected {expected_rows}, found {row_count}."
+    baseline_rows = file_config["baseline_rows"]
+    if row_count != baseline_rows:
+        logger.info(
+            "Source row count differs from original baseline: %s | "
+            "Baseline: %s | Current: %s",
+            file_path.name, baseline_rows, row_count,
         )
 
-    logger.info(
-        "Record-count check passed: expected %s, found %s",
-        expected_rows,
-        row_count,
-    )
-
+    logger.info("CSV validation passed: %s | Records: %s", file_path.name, row_count)
     return file_path, row_count
 
-
-# --------------------------------------------------
-# 5. BIGQUERY SCHEMA AND DESTINATION VALIDATION
-# --------------------------------------------------
 
 def build_bigquery_schema(file_config):
     return [
@@ -181,12 +147,7 @@ def build_bigquery_schema(file_config):
 
 
 def normalize_bigquery_type(field_type):
-    """Return a canonical BigQuery type name for schema comparisons.
-
-    BigQuery exposes some types using aliases, for example INTEGER instead
-    of INT64 and FLOAT instead of FLOAT64. These names represent the same
-    underlying types and must not cause a false schema mismatch.
-    """
+    """Normalise equivalent BigQuery type names before comparing schemas."""
     aliases = {
         "INTEGER": "INT64",
         "FLOAT": "FLOAT64",
@@ -197,77 +158,50 @@ def normalize_bigquery_type(field_type):
     return aliases.get(normalized_type, normalized_type)
 
 
-def check_or_create_destinations(client, replace_existing):
-    """Validate existing tables or create missing empty Bronze tables.
+def validate_or_create_target_tables(client):
+    """Validate target schemas and create missing empty target tables.
 
-    The Bronze dataset must already exist. This function never creates or
-    replaces a dataset. Existing populated tables are protected unless the
-    caller explicitly supplies --replace-existing.
+    Existing target rows are never truncated or replaced.
     """
     destinations = {}
 
     for file_config in FILES:
-        table_id = (
-            f"{PROJECT_ID}.{DATASET_ID}.{file_config['table']}"
-        )
-
+        table_id = f"{PROJECT_ID}.{DATASET_ID}.{file_config['table']}"
         try:
             table = client.get_table(table_id)
             logger.info(
-                "Found destination: %s | Existing rows: %s",
-                table_id,
-                table.num_rows,
+                "Found target table: %s | Existing rows: %s",
+                table_id, table.num_rows,
             )
         except NotFound:
             table = bigquery.Table(
-                table_id,
-                schema=build_bigquery_schema(file_config),
+                table_id, schema=build_bigquery_schema(file_config)
             )
             table = client.create_table(table)
-            logger.info("Created empty Bronze table: %s", table_id)
+            logger.info("Created empty target table: %s", table_id)
 
         actual_schema = [
             (field.name, normalize_bigquery_type(field.field_type))
             for field in table.schema
         ]
         expected_schema = [
-            (column_name, normalize_bigquery_type(field_type))
-            for column_name, field_type in file_config["expected_schema"]
+            (name, normalize_bigquery_type(field_type))
+            for name, field_type in file_config["expected_schema"]
         ]
-
         if actual_schema != expected_schema:
             raise ValueError(
                 f"Schema mismatch in {table_id}.\n"
                 f"Expected: {expected_schema}\n"
                 f"Found: {actual_schema}"
             )
-
-        logger.info("Schema validation passed: %s", table_id)
-
-        if table.num_rows and not replace_existing:
-            raise RuntimeError(
-                f"{table_id} already contains {table.num_rows} rows. "
-                "Refusing to overwrite existing data. "
-                "Use --replace-existing only when replacement is intended."
-            )
-
         destinations[file_config["table"]] = table_id
 
     return destinations
 
 
-# --------------------------------------------------
-# 6. LOAD CSV FILE INTO BIGQUERY
-# --------------------------------------------------
-
-def load_csv(client, file_config, file_path, expected_rows, table_id,
-             replace_existing):
-    write_disposition = (
-        bigquery.WriteDisposition.WRITE_TRUNCATE
-        if replace_existing
-        else bigquery.WriteDisposition.WRITE_EMPTY
-    )
-
+def load_to_staging(client, file_config, file_path, expected_rows, location):
+    """Replace only the staging table with the current source-file contents."""
+    staging_id = f"{PROJECT_ID}.{DATASET_ID}.{file_config['staging_table']}"
     job_config = bigquery.LoadJobConfig(
         schema=build_bigquery_schema(file_config),
         source_format=bigquery.SourceFormat.CSV,
@@ -278,60 +212,155 @@ def load_csv(client, file_config, file_path, expected_rows, table_id,
         field_delimiter=",",
         quote_character='"',
         max_bad_records=0,
-        create_disposition=bigquery.CreateDisposition.CREATE_NEVER,
-        write_disposition=write_disposition,
+        create_disposition=bigquery.CreateDisposition.CREATE_IF_NEEDED,
+        write_disposition=bigquery.WriteDisposition.WRITE_TRUNCATE,
     )
 
-    logger.info("Starting BigQuery load: %s -> %s", file_path.name, table_id)
-
+    logger.info("Loading %s records into staging table %s", expected_rows, staging_id)
     with file_path.open("rb") as source_file:
         job = client.load_table_from_file(
-            source_file,
-            table_id,
-            job_config=job_config,
+            source_file, staging_id, job_config=job_config, location=location
         )
-
     job.result()
 
     if job.errors:
-        raise RuntimeError(f"BigQuery load errors for {table_id}: {job.errors}")
+        raise RuntimeError(f"Staging load failed for {staging_id}: {job.errors}")
 
-    table = client.get_table(table_id)
-    if table.num_rows != expected_rows:
+    staged_table = client.get_table(staging_id)
+    if staged_table.num_rows != expected_rows:
         raise RuntimeError(
-            f"Row-count mismatch for {table_id}. "
-            f"Expected {expected_rows}, found {table.num_rows}"
+            f"Staging row-count mismatch for {staging_id}. "
+            f"Expected {expected_rows}, found {staged_table.num_rows}"
         )
 
-    logger.info("LOAD SUCCESSFUL: %s | Rows: %s", table_id, table.num_rows)
+    logger.info(
+        "Staging load successful: %s | Rows: %s",
+        staging_id, staged_table.num_rows,
+    )
+    return staging_id
 
 
-# --------------------------------------------------
-# 7. MAIN EXECUTION
-# --------------------------------------------------
+REVIEW_COLUMNS = [
+    "int64_field_0", "reviewerID", "asin", "reviewerName", "helpful",
+    "reviewText", "overall", "summary", "unixReviewTime", "reviewTime",
+]
+REVIEW_FINGERPRINT_COLUMNS = [
+    "reviewerID", "asin", "reviewerName", "helpful", "reviewText",
+    "overall", "summary", "unixReviewTime", "reviewTime",
+]
+METADATA_COLUMNS = [
+    "metadataid", "asin", "salesrank", "imurl", "categories",
+    "title", "description", "price", "related", "brand",
+]
+
+
+def review_fingerprint(alias):
+    """Build a stable SHA-256 fingerprint, excluding the generated CSV index."""
+    fields = ", ".join(
+        f"{alias}.{column} AS {column}"
+        for column in REVIEW_FINGERPRINT_COLUMNS
+    )
+    return f"TO_HEX(SHA256(TO_JSON_STRING(STRUCT({fields}))))"
+
+
+def build_review_merge_sql(project_id=PROJECT_ID):
+    target = f"\`{project_id}.{DATASET_ID}.raw_reviews\`"
+    staging = f"\`{project_id}.{DATASET_ID}._stg_raw_reviews\`"
+    insert_columns = ", ".join(REVIEW_COLUMNS)
+    insert_values = ", ".join(f"S.{column}" for column in REVIEW_COLUMNS)
+
+    return f"""
+MERGE {target} AS T
+USING (
+    SELECT *
+    FROM (
+        SELECT S.*, {review_fingerprint("S")} AS _row_hash
+        FROM {staging} AS S
+    )
+    QUALIFY ROW_NUMBER() OVER (
+        PARTITION BY _row_hash
+        ORDER BY int64_field_0
+    ) = 1
+) AS S
+ON {review_fingerprint("T")} = S._row_hash
+WHEN NOT MATCHED THEN
+    INSERT ({insert_columns})
+    VALUES ({insert_values})
+"""
+
+
+def build_metadata_merge_sql(project_id=PROJECT_ID):
+    target = f"\`{project_id}.{DATASET_ID}.raw_product_metadata\`"
+    staging = f"\`{project_id}.{DATASET_ID}._stg_raw_product_metadata\`"
+    insert_columns = ", ".join(METADATA_COLUMNS)
+    insert_values = ", ".join(f"S.{column}" for column in METADATA_COLUMNS)
+    update_values = ",\n        ".join(
+        f"{column} = S.{column}"
+        for column in METADATA_COLUMNS
+        if column != "asin"
+    )
+    target_struct = ", ".join(
+        f"T.{column} AS {column}" for column in METADATA_COLUMNS
+    )
+    source_struct = ", ".join(
+        f"S.{column} AS {column}" for column in METADATA_COLUMNS
+    )
+
+    return f"""
+MERGE {target} AS T
+USING (
+    SELECT *
+    FROM {staging}
+    QUALIFY ROW_NUMBER() OVER (
+        PARTITION BY asin
+        ORDER BY metadataid DESC
+    ) = 1
+) AS S
+ON T.asin = S.asin
+WHEN MATCHED AND
+    TO_JSON_STRING(STRUCT({target_struct}))
+    IS DISTINCT FROM
+    TO_JSON_STRING(STRUCT({source_struct}))
+THEN UPDATE SET
+        {update_values}
+WHEN NOT MATCHED THEN
+    INSERT ({insert_columns})
+    VALUES ({insert_values})
+"""
+
+
+def run_merge(client, sql, description, location, staged_rows):
+    logger.info("Starting incremental merge: %s", description)
+    job = client.query(sql, location=location)
+    job.result()
+
+    if job.errors:
+        raise RuntimeError(f"Incremental merge failed for {description}: {job.errors}")
+
+    affected_rows = job.num_dml_affected_rows or 0
+    logger.info(
+        "Incremental merge completed: %s | Staged rows: %s | "
+        "Rows inserted or updated: %s",
+        description, staged_rows, affected_rows,
+    )
+    return affected_rows
+
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Validate and load the Amazon Reviews CSV files into BigQuery Bronze."
+        description=(
+            "Validate Amazon Reviews CSV files and incrementally merge "
+            "them into BigQuery Bronze."
+        )
     )
     parser.add_argument(
         "--load",
         action="store_true",
-        help="Execute actual BigQuery load jobs. Without this flag, run validation only.",
-    )
-    parser.add_argument(
-        "--replace-existing",
-        action="store_true",
-        help="Replace existing Bronze table data. Requires --load.",
+        help="Load staging tables and merge new/changed records into Bronze.",
     )
     args = parser.parse_args()
 
-    if args.replace_existing and not args.load:
-        parser.error("--replace-existing requires --load.")
-
-    logger.info("Amazon Reviews BigQuery ingestion started.")
-
-    # Validate both local source files before making any BigQuery changes.
+    logger.info("Amazon Reviews incremental ingestion started.")
     inspected_files = [
         (file_config, *inspect_csv(file_config))
         for file_config in FILES
@@ -342,33 +371,38 @@ def main():
         for file_config, file_path, row_count in inspected_files:
             logger.info(
                 "%s -> %s.%s | %s records",
-                file_path.name,
-                DATASET_ID,
-                file_config["table"],
-                row_count,
+                file_path.name, DATASET_ID, file_config["table"], row_count,
             )
         return
 
-    # Connect only when the user explicitly requests a load.
     client = bigquery.Client(project=PROJECT_ID)
+    dataset = client.get_dataset(f"{PROJECT_ID}.{DATASET_ID}")
+    location = dataset.location
+    validate_or_create_target_tables(client)
 
-    # Check/create both destination tables before starting either load.
-    destinations = check_or_create_destinations(
-        client,
-        args.replace_existing,
+    # Load both staging tables successfully before changing either target.
+    for file_config, file_path, row_count in inspected_files:
+        load_to_staging(client, file_config, file_path, row_count, location)
+
+    review_rows = next(
+        count for config, _, count in inspected_files
+        if config["table"] == "raw_reviews"
+    )
+    metadata_rows = next(
+        count for config, _, count in inspected_files
+        if config["table"] == "raw_product_metadata"
     )
 
-    for file_config, file_path, row_count in inspected_files:
-        load_csv(
-            client,
-            file_config,
-            file_path,
-            row_count,
-            destinations[file_config["table"]],
-            args.replace_existing,
-        )
+    run_merge(
+        client, build_review_merge_sql(), "raw_reviews", location, review_rows
+    )
+    run_merge(
+        client, build_metadata_merge_sql(),
+        "raw_product_metadata", location, metadata_rows,
+    )
 
-    logger.info("BigQuery ingestion completed successfully.")
+    logger.info("Amazon Reviews incremental ingestion completed successfully.")
+    logger.info("Permanent Bronze target tables were never truncated or replaced.")
 
 
 if __name__ == "__main__":
