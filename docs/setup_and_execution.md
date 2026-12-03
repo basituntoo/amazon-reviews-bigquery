@@ -99,6 +99,7 @@ The loader follows a staging-and-merge process:
 4. It merges staged reviews into raw_reviews using a SHA-256 fingerprint of the best available composite review key (reviewerID, asin and unixReviewTime). The generated CSV row number is excluded because it is not a stable identifier. Repeated reviews are not inserted again; changed non-key review attributes are updated, and new reviews are inserted.
 5. It merges product metadata into raw_product_metadata using ASIN. New products are inserted, and changed attributes for an existing ASIN are updated.
 6. It logs the staging counts and BigQuery merge results.
+7. It verifies final target row counts and checks for duplicate review keys and duplicate product ASINs. Existing duplicates are reported for investigation; the loader does not delete existing records.
 
 **Safe reruns:** running the same source files again should not insert the same review records a second time. Re-running the same metadata snapshot should not create duplicate ASIN records or update unchanged records.
 
