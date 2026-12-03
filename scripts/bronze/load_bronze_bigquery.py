@@ -21,7 +21,7 @@ FILES = [
         "table": "raw_reviews",
         "staging_table": "_stg_raw_reviews",
         "baseline_rows": 278677,
-        "key_columns": ["reviewerID", "asin"],
+        "key_columns": ["reviewerID", "asin", "unixReviewTime"],
         "expected_headers": [
             "", "reviewerID", "asin", "reviewerName", "helpful",
             "reviewText", "overall", "summary", "unixReviewTime", "reviewTime",
@@ -366,6 +366,50 @@ def run_merge(client, sql, description, location, staged_rows):
     return affected_rows
 
 
+def verify_target_tables(client, location):
+    """Report final row counts and detect pre-existing duplicate business keys.
+
+    This check does not delete or rewrite existing records. Any duplicates
+    are reported for investigation so existing Bronze data is preserved.
+    """
+    review_table = f"`{PROJECT_ID}.{DATASET_ID}.raw_reviews`"
+    metadata_table = f"`{PROJECT_ID}.{DATASET_ID}.raw_product_metadata`"
+
+    review_sql = f"""
+    SELECT
+        COUNT(*) AS row_count,
+        COUNT(DISTINCT TO_JSON_STRING(
+            STRUCT(reviewerID, asin, unixReviewTime)
+        )) AS unique_key_count
+    FROM {review_table}
+    """
+    metadata_sql = f"""
+    SELECT
+        COUNT(*) AS row_count,
+        COUNT(DISTINCT asin) AS unique_key_count
+    FROM {metadata_table}
+    """
+
+    for table_name, sql in [
+        ("raw_reviews", review_sql),
+        ("raw_product_metadata", metadata_sql),
+    ]:
+        result = next(iter(client.query(sql, location=location).result()))
+        duplicate_count = result.row_count - result.unique_key_count
+        logger.info(
+            "Final target verification: %s | Rows: %s | Unique keys: %s",
+            table_name, result.row_count, result.unique_key_count,
+        )
+        if duplicate_count:
+            logger.warning(
+                "Existing duplicate business keys detected in %s: %s. "
+                "No existing records were deleted.",
+                table_name, duplicate_count,
+            )
+        else:
+            logger.info("Duplicate-key check passed: %s", table_name)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=(
@@ -421,6 +465,7 @@ def main():
         "raw_product_metadata", location, metadata_rows,
     )
 
+    verify_target_tables(client, location)
     logger.info("Amazon Reviews incremental ingestion completed successfully.")
     logger.info("Permanent Bronze target tables were never truncated or replaced.")
 
