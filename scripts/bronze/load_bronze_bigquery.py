@@ -264,8 +264,8 @@ def review_fingerprint(alias):
 
 
 def build_review_merge_sql(project_id=PROJECT_ID):
-    target = f"\`{project_id}.{DATASET_ID}.raw_reviews\`"
-    staging = f"\`{project_id}.{DATASET_ID}._stg_raw_reviews\`"
+    target = f"`{project_id}.{DATASET_ID}.raw_reviews`"
+    staging = f"`{project_id}.{DATASET_ID}._stg_raw_reviews`"
     insert_columns = ", ".join(REVIEW_COLUMNS)
     insert_values = ", ".join(f"S.{column}" for column in REVIEW_COLUMNS)
 
@@ -290,8 +290,8 @@ WHEN NOT MATCHED THEN
 
 
 def build_metadata_merge_sql(project_id=PROJECT_ID):
-    target = f"\`{project_id}.{DATASET_ID}.raw_product_metadata\`"
-    staging = f"\`{project_id}.{DATASET_ID}._stg_raw_product_metadata\`"
+    target = f"`{project_id}.{DATASET_ID}.raw_product_metadata`"
+    staging = f"`{project_id}.{DATASET_ID}._stg_raw_product_metadata`"
     insert_columns = ", ".join(METADATA_COLUMNS)
     insert_values = ", ".join(f"S.{column}" for column in METADATA_COLUMNS)
     update_values = ",\n        ".join(
