@@ -79,27 +79,32 @@ Use the EU multi-region for all three datasets so they are compatible with the p
 
 The loader does not create datasets. It creates bronze.raw_reviews and bronze.raw_product_metadata automatically if those tables do not exist.
 
-## 6. Validate and load the Bronze layer
+## 6. Validate and incrementally load the Bronze layer
 
 From the repository root, run the script without arguments first:
 
     python scripts/bronze/load_bronze_bigquery.py
 
-This is a dry run. It checks that both source files exist, validates CSV headers and column counts, checks expected record counts, and writes execution details to the console and logs/bronze_ingestion.log. It does not connect to BigQuery or change cloud data.
+This is a dry run. It validates that both source files exist, checks exact headers and column counts, verifies required business keys, and reports current row counts. The original dataset row counts are treated as baselines, not fixed limits, so a later source delivery can contain a different number of records. A dry run does not connect to BigQuery or change cloud data.
 
-When the dry run passes, the actual load command is:
+When the dry run passes, run:
 
     python scripts/bronze/load_bronze_bigquery.py --load
 
-With --load, the script connects to BigQuery, creates missing Bronze tables using the declared schemas, validates existing table schemas, loads the CSV files in batch jobs, and checks final row counts.
+The loader follows a staging-and-merge process:
 
-**Existing-data protection:** if either destination table already contains rows, the script stops rather than overwriting it. The optional --replace-existing flag enables table replacement:
+1. It validates both source files before connecting to BigQuery.
+2. It checks the existing Bronze target schemas. It creates a missing target table but never truncates an existing target.
+3. It loads each CSV into a staging table: _stg_raw_reviews and _stg_raw_product_metadata. Only staging tables are replaced on each run.
+4. It merges staged reviews into raw_reviews. A SHA-256 fingerprint is calculated from the review's content and attributes, excluding the generated CSV row number. Repeated review records are ignored; new records are inserted.
+5. It merges product metadata into raw_product_metadata using ASIN. New products are inserted, and changed attributes for an existing ASIN are updated.
+6. It logs the staging counts and BigQuery merge results.
 
-    python scripts/bronze/load_bronze_bigquery.py --load --replace-existing
+**Safe reruns:** running the same source files again should not insert the same review records a second time. Re-running the same metadata snapshot should not create duplicate ASIN records or update unchanged records.
 
-This uses BigQuery truncate-and-load behaviour. Only use it when replacing existing Bronze data is intentional and approved. Do not use it just to rerun the pipeline.
+The staging tables are reusable working tables and contain the most recently loaded source batch. The permanent raw tables are not truncated or replaced by the ingestion script.
 
-The loader expects the bronze dataset to exist and does not create or modify the silver or gold datasets.
+The loader requires the bronze dataset to exist. It does not create datasets or rebuild Silver and Gold. After ingestion, run the Bronze verification SQL and then rebuild downstream layers when needed.
 
 ## 7. Verify Bronze
 
