@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - fix/python-bronze-ingestion
+      - feat/incremental-bronze-ingestion
     paths:
       - 'scripts/**'
       - 'requirements.txt'
@@ -32,7 +33,7 @@ jobs:
         run: python -m compileall -q scripts
       - name: Verify ingestion configuration
         run: |
-          python -c "from scripts.bronze.load_bronze_bigquery import FILES; assert len(FILES) == 2; assert [item['expected_rows'] for item in FILES] == [278677, 23033]; print('Ingestion configuration check passed.')"
+          python -c "from scripts.bronze.load_bronze_bigquery import FILES; assert len(FILES) == 2; assert [item['baseline_rows'] for item in FILES] == [278677, 23033]; print('Ingestion configuration check passed.')"
 
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
