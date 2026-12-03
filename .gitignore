@@ -1,0 +1,24 @@
+# Python virtual environments
+.venv/
+venv/
+env/
+
+# Python cache and compiled files
+__pycache__/
+*.py[cod]
+
+# Local source datasets (do not commit the Amazon CSV files)
+data/
+
+# Local logs
+logs/
+*.log
+
+# Local environment and credentials
+.env
+.env.*
+!.env.example
+application_default_credentials.json
+*service-account*.json
+*.pem
+*.key
