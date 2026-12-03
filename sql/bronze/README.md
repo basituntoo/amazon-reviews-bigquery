@@ -4,7 +4,7 @@ The Bronze layer stores the original Amazon source data in BigQuery with minimal
 
 ## Source files and destination tables
 
-| Source file | BigQuery table | Expected rows |
+| Source file | BigQuery table | Original baseline rows |
 |---|---|---:|
 | reviews_Clothing_Shoes_and_Jewelry_5.csv | bronze.raw_reviews | 278,677 |
 | metadata_category_clothing_shoes_and_jewelry_only.csv | bronze.raw_product_metadata | 23,033 |
