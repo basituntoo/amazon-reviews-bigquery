@@ -161,8 +161,8 @@ def normalize_bigquery_type(field_type):
 def validate_or_create_target_tables(client):
     """Validate target schemas and create missing empty target tables.
 
-    Existing target rows are preserved by the replacement query, which unions
-    them with staged rows before deduplicating on the business key.
+    Reviews are appended from a deduplicated delta. Product metadata retains
+    the existing CTAS upsert so incoming snapshots can refresh existing ASINs.
     """
     destinations = {}
 
@@ -241,52 +241,78 @@ def load_to_staging(client, file_config, file_path, expected_rows, location):
     return staging_id
 
 
-REVIEW_COLUMNS = [
-    "int64_field_0", "reviewerID", "asin", "reviewerName", "helpful",
-    "reviewText", "overall", "summary", "unixReviewTime", "reviewTime",
-]
 # Best available natural review key in this dataset. The source has no
 # documented immutable review ID; the generated CSV index is not stable.
-REVIEW_FINGERPRINT_COLUMNS = ["reviewerID", "asin", "unixReviewTime"]
-METADATA_COLUMNS = [
-    "metadataid", "asin", "salesrank", "imurl", "categories",
-    "title", "description", "price", "related", "brand",
-]
-
-
-def review_fingerprint(alias):
-    """Build a stable SHA-256 fingerprint, excluding the generated CSV index."""
-    fields = ", ".join(
-        f"{alias}.{column} AS {column}"
-        for column in REVIEW_FINGERPRINT_COLUMNS
-    )
-    return f"TO_HEX(SHA256(TO_JSON_STRING(STRUCT({fields}))))"
-
-
-def build_review_replace_sql(project_id=PROJECT_ID):
-    """Build a sandbox-compatible CTAS upsert for review records."""
+def build_review_delta_sql(project_id=PROJECT_ID):
+    """Build a deduplicated delta containing only review keys not in Bronze."""
     target = f"`{project_id}.{DATASET_ID}.raw_reviews`"
     staging = f"`{project_id}.{DATASET_ID}._stg_raw_reviews`"
+    delta = f"`{project_id}.{DATASET_ID}._delta_raw_reviews`"
 
     return f"""
-CREATE TEMP TABLE _combined_reviews AS
-WITH combined AS (
-    SELECT R.*, 0 AS _source_priority
-    FROM {target} AS R
-    UNION ALL
-    SELECT S.*, 1 AS _source_priority
+CREATE OR REPLACE TABLE {delta} AS
+WITH staged_deduplicated AS (
+    SELECT S.*
     FROM {staging} AS S
+    QUALIFY ROW_NUMBER() OVER (
+        PARTITION BY reviewerID, asin, unixReviewTime
+        ORDER BY int64_field_0 DESC
+    ) = 1
 )
-SELECT * EXCEPT (_source_priority)
-FROM combined
-QUALIFY ROW_NUMBER() OVER (
-    PARTITION BY reviewerID, asin, unixReviewTime
-    ORDER BY _source_priority DESC, int64_field_0 DESC
-) = 1;
-
-CREATE OR REPLACE TABLE {target} AS
-SELECT * FROM _combined_reviews
+SELECT S.*
+FROM staged_deduplicated AS S
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM {target} AS T
+    WHERE T.reviewerID = S.reviewerID
+      AND T.asin = S.asin
+      AND T.unixReviewTime = S.unixReviewTime
+)
 """
+
+
+def append_review_delta(client, location):
+    """Append only new review rows using a BigQuery table-copy job."""
+    delta_id = f"{PROJECT_ID}.{DATASET_ID}._delta_raw_reviews"
+    target_id = f"{PROJECT_ID}.{DATASET_ID}.raw_reviews"
+    delta_table = client.get_table(delta_id)
+    new_rows = delta_table.num_rows
+    target_rows_before = client.get_table(target_id).num_rows
+
+    if new_rows == 0:
+        logger.info("No new review records found; Bronze review table is unchanged.")
+        return 0
+
+    job_config = bigquery.CopyJobConfig(
+        create_disposition=bigquery.CreateDisposition.CREATE_NEVER,
+        write_disposition=bigquery.WriteDisposition.WRITE_APPEND,
+    )
+    logger.info(
+        "Appending %s new review records from %s to %s",
+        new_rows, delta_id, target_id,
+    )
+    job = client.copy_table(
+        delta_id, target_id, job_config=job_config, location=location
+    )
+    job.result()
+
+    if job.errors:
+        raise RuntimeError(f"Review append failed: {job.errors}")
+
+    target_rows_after = client.get_table(target_id).num_rows
+    expected_target_rows = target_rows_before + new_rows
+    if target_rows_after != expected_target_rows:
+        raise RuntimeError(
+            "Review append row-count mismatch. "
+            f"Expected {expected_target_rows}, found {target_rows_after}"
+        )
+
+    logger.info(
+        "Review append completed | New rows: %s | Target rows: %s | Job: %s",
+        new_rows, target_rows_after, job.job_id,
+    )
+    return new_rows
+
 
 def build_metadata_replace_sql(project_id=PROJECT_ID):
     """Build a sandbox-compatible CTAS upsert for product metadata."""
@@ -374,14 +400,14 @@ def verify_target_tables(client, location):
 def main():
     parser = argparse.ArgumentParser(
         description=(
-            "Validate Amazon Reviews CSV files and incrementally upsert "
-            "them into BigQuery Bronze using sandbox-compatible CTAS."
+            "Validate Amazon Reviews CSV files and incrementally load "
+            "new reviews plus upsert product metadata in BigQuery Bronze."
         )
     )
     parser.add_argument(
         "--load",
         action="store_true",
-        help="Load staging tables and upsert new/changed records into Bronze.",
+        help="Load staging tables, append new review keys, and upsert metadata.",
     )
     args = parser.parse_args()
 
@@ -409,16 +435,26 @@ def main():
     for file_config, file_path, row_count in inspected_files:
         load_to_staging(client, file_config, file_path, row_count, location)
 
-    run_replace(
-        client, build_review_replace_sql(), "raw_reviews", location
-    )
+    logger.info("Building a review delta containing only previously unseen business keys.")
+    delta_job = client.query(build_review_delta_sql(), location=location)
+    delta_job.result()
+    if delta_job.errors:
+        raise RuntimeError(f"Review delta creation failed: {delta_job.errors}")
+
+    new_review_rows = append_review_delta(client, location)
+    logger.info("New review records appended: %s", new_review_rows)
+
+    # Metadata remains replacement-based because an incoming snapshot may
+    # contain changed attributes for an ASIN already present in Bronze.
     run_replace(
         client, build_metadata_replace_sql(), "raw_product_metadata", location
     )
 
     verify_target_tables(client, location)
     logger.info("Amazon Reviews incremental ingestion completed successfully.")
-    logger.info("Bronze tables were rebuilt from existing plus staged records.")
+    logger.info(
+        "Reviews used append-only delta loading; product metadata used CTAS upsert."
+    )
 
 
 if __name__ == "__main__":
