@@ -25,9 +25,11 @@ The project uses the Amazon Reviews — Clothing, Shoes and Jewelry dataset.
 
 ## Ingestion and Architecture
 
-Two local CSV files are validated and loaded through staging tables into BigQuery Bronze by `scripts/bronze/load_bronze_bigquery.py`. The loader uses explicit schemas, checks headers and required keys, supports quoted newlines, and uses BigQuery `CREATE OR REPLACE TABLE AS SELECT` to combine existing and staged records, deduplicate by business key, and prefer incoming records. This DDL-based upsert is compatible with BigQuery Sandbox, which does not allow DML `MERGE`. Target tables are physically rebuilt after the existing and staged data are combined; rerunning the same source files should not create duplicate keys.
+Two local CSV files are validated and loaded through staging tables into BigQuery Bronze by `scripts/bronze/load_bronze_bigquery.py`. The loader uses explicit schemas, checks headers and required keys, and supports quoted newlines. Reviews use a true insert-only incremental pattern: the loader deduplicates the staged batch, identifies review business keys not already in Bronze, materialises those rows in a delta table, and appends the delta with a BigQuery table-copy job configured with `WRITE_APPEND`. Re-running the same source snapshot should therefore append zero additional review rows. Product metadata retains a CTAS upsert because an incoming snapshot can contain changed attributes for an existing ASIN. The approach avoids DML statements such as `INSERT` and `MERGE`, which are not supported in BigQuery Sandbox.
 
-Run the script without arguments for a dry run. Add `--load` to stage and incrementally upsert the source records using CTAS. See [the setup and execution guide](docs/setup_and_execution.md) before running the loader.
+The review business key is the best available composite key in this source (`reviewerID`, `asin`, `unixReviewTime`); the generated CSV row index is not treated as an immutable review ID. Staging and delta tables are reusable working tables. The append operation assumes source, delta and target tables are in the same BigQuery location.
+
+Run the script without arguments for a dry run. Add `--load` to stage the source files, append previously unseen reviews, and upsert product metadata. See [the setup and execution guide](docs/setup_and_execution.md) before running the loader.
 
 The project follows the Medallion architecture:
 
