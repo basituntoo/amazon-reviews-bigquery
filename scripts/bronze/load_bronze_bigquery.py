@@ -243,13 +243,6 @@ def load_to_staging(client, file_config, file_path, expected_rows, location):
 
 # Best available natural review key in this dataset. The source has no
 # documented immutable review ID; the generated CSV index is not stable.
-REVIEW_KEY_COLUMNS = ["reviewerID", "asin", "unixReviewTime"]
-METADATA_COLUMNS = [
-    "metadataid", "asin", "salesrank", "imurl", "categories",
-    "title", "description", "price", "related", "brand",
-]
-
-
 def build_review_delta_sql(project_id=PROJECT_ID):
     """Build a deduplicated delta containing only review keys not in Bronze."""
     target = f"`{project_id}.{DATASET_ID}.raw_reviews`"
@@ -284,6 +277,7 @@ def append_review_delta(client, location):
     target_id = f"{PROJECT_ID}.{DATASET_ID}.raw_reviews"
     delta_table = client.get_table(delta_id)
     new_rows = delta_table.num_rows
+    target_rows_before = client.get_table(target_id).num_rows
 
     if new_rows == 0:
         logger.info("No new review records found; Bronze review table is unchanged.")
@@ -305,11 +299,20 @@ def append_review_delta(client, location):
     if job.errors:
         raise RuntimeError(f"Review append failed: {job.errors}")
 
+    target_rows_after = client.get_table(target_id).num_rows
+    expected_target_rows = target_rows_before + new_rows
+    if target_rows_after != expected_target_rows:
+        raise RuntimeError(
+            "Review append row-count mismatch. "
+            f"Expected {expected_target_rows}, found {target_rows_after}"
+        )
+
     logger.info(
-        "Review append completed | New rows: %s | Job: %s",
-        new_rows, job.job_id,
+        "Review append completed | New rows: %s | Target rows: %s | Job: %s",
+        new_rows, target_rows_after, job.job_id,
     )
     return new_rows
+
 
 def build_metadata_replace_sql(project_id=PROJECT_ID):
     """Build a sandbox-compatible CTAS upsert for product metadata."""
