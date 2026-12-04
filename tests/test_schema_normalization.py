@@ -3,9 +3,8 @@ import unittest
 from scripts.bronze.load_bronze_bigquery import (
     FILES,
     build_metadata_replace_sql,
-    build_review_replace_sql,
+    build_review_delta_sql,
     normalize_bigquery_type,
-    review_fingerprint,
 )
 
 
@@ -28,23 +27,25 @@ class BigQueryTypeNormalizationTests(unittest.TestCase):
 
 
 class IncrementalIngestionSqlTests(unittest.TestCase):
-    def test_review_fingerprint_uses_composite_key_not_generated_index(self):
-        expression = review_fingerprint("R")
-        self.assertIn("R.reviewerID", expression)
-        self.assertIn("R.asin", expression)
-        self.assertIn("R.unixReviewTime", expression)
-        self.assertNotIn("int64_field_0", expression)
-        self.assertNotIn("R.reviewText", expression)
+    def test_review_delta_selects_only_new_composite_keys(self):
+        sql = build_review_delta_sql("test-project")
 
-    def test_review_ctas_upsert_combines_and_deduplicates_records(self):
-        sql = build_review_replace_sql("test-project")
-        self.assertIn("CREATE OR REPLACE TABLE", sql)
-        self.assertIn("raw_reviews", sql)
-        self.assertIn("_stg_raw_reviews", sql)
-        self.assertIn("UNION ALL", sql)
+        self.assertIn(
+            "CREATE OR REPLACE TABLE `test-project.bronze._delta_raw_reviews`",
+            sql,
+        )
+        self.assertIn("FROM `test-project.bronze._stg_raw_reviews`", sql)
         self.assertIn("PARTITION BY reviewerID, asin, unixReviewTime", sql)
-        self.assertIn("ORDER BY _source_priority DESC, int64_field_0 DESC", sql)
-        self.assertIn("EXCEPT (_source_priority)", sql)
+        self.assertIn("QUALIFY ROW_NUMBER()", sql)
+        self.assertIn("WHERE NOT EXISTS", sql)
+        self.assertIn("T.reviewerID = S.reviewerID", sql)
+        self.assertIn("T.asin = S.asin", sql)
+        self.assertIn("T.unixReviewTime = S.unixReviewTime", sql)
+        self.assertNotIn(
+            "CREATE OR REPLACE TABLE `test-project.bronze.raw_reviews`",
+            sql,
+        )
+        self.assertNotIn("UNION ALL", sql)
         self.assertNotIn("MERGE", sql)
 
     def test_metadata_ctas_upsert_uses_asin_and_prefers_staging(self):
@@ -58,7 +59,10 @@ class IncrementalIngestionSqlTests(unittest.TestCase):
         self.assertNotIn("MERGE", sql)
 
     def test_source_row_counts_are_baselines_not_fixed_load_limits(self):
-        self.assertEqual([item["baseline_rows"] for item in FILES], [278677, 23033])
+        self.assertEqual(
+            [item["baseline_rows"] for item in FILES],
+            [278677, 23033],
+        )
         self.assertNotIn("expected_rows", FILES[0])
 
     def test_review_key_requires_timestamp(self):
