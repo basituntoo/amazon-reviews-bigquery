@@ -17,15 +17,21 @@ The project uses the Amazon Reviews — Clothing, Shoes and Jewelry dataset.
 
 ## Technology Stack
 
-- Python — reusable CSV validation and incremental Bronze ingestion
+- Python — reusable CSV validation, incremental Bronze ingestion and scheduling
+- Pandas — CSV reading and data handling
 - Google BigQuery — cloud data warehouse
 - SQL — Silver transformations, dimensional modelling, data quality and analytics
+- APScheduler — schedules multiple daily ingestion runs
 - Google Cloud CLI — local Application Default Credentials
 - Git and GitHub — version control
 
 ## Ingestion and Architecture
 
-Two local CSV files are validated and loaded through staging tables into BigQuery Bronze by `scripts/bronze/load_bronze_bigquery.py`. The loader uses explicit schemas, checks headers and required keys, and supports quoted newlines. Reviews use a true insert-only incremental pattern: the loader deduplicates the staged batch, identifies review business keys not already in Bronze, materialises those rows in a delta table, and appends the delta with a BigQuery table-copy job configured with `WRITE_APPEND`. Re-running the same source snapshot should therefore append zero additional review rows. Product metadata retains a CTAS upsert because an incoming snapshot can contain changed attributes for an existing ASIN. The approach avoids DML statements such as `INSERT` and `MERGE`, which are not supported in BigQuery Sandbox.
+Two local CSV files are validated and loaded through staging tables into BigQuery Bronze by `scripts/bronze/load_bronze_bigquery.py`. The loader uses explicit schemas, checks headers and required keys, and supports quoted newlines.
+
+Reviews use an insert-only incremental pattern: the loader deduplicates the staged batch, identifies review business keys not already in Bronze, materialises those rows in a delta table, and appends the delta with a BigQuery table-copy job configured with `WRITE_APPEND`. Re-running the same source snapshot should therefore append zero additional review rows.
+
+Product metadata retains a CTAS upsert because an incoming snapshot can contain changed attributes for an existing ASIN. The approach avoids DML statements such as `INSERT` and `MERGE` in the implemented BigQuery Sandbox workflow.
 
 The review business key is the best available composite key in this source (`reviewerID`, `asin`, `unixReviewTime`); the generated CSV row index is not treated as an immutable review ID. Staging and delta tables are reusable working tables. The append operation assumes source, delta and target tables are in the same BigQuery location.
 
@@ -37,12 +43,45 @@ The project follows the Medallion architecture:
 - **Silver:** standardised reviews and products, plus exploded product-category relationships.
 - **Gold:** Kimball dimensional model for monthly category and brand analysis.
 
-Architecture and model documentation:
+## Architecture and Model Documentation
 
 - [End-to-end Bronze–Silver–Gold architecture](docs/bigquery_architecture.md)
 - [Gold-layer ER diagram and dimensional model](docs/gold_data_model.md)
 - [Setup and execution guide](docs/setup_and_execution.md)
 - [Live Bronze ingestion and rerun test evidence](docs/live_bronze_ingestion_test_results.md)
+
+## Incremental and High-Volume Loading
+
+The project includes a high-volume benchmark using a synthetic review dataset ten times larger than the original.
+
+| Dataset | Records |
+|---|---:|
+| Original dataset (1x) | 278,677 |
+| Synthetic dataset (10x) | 2,786,770 |
+
+The benchmark was conducted in the isolated BigQuery Sandbox dataset `bronze_perf_test`, keeping synthetic test data separate from the main warehouse.
+
+The tests cover high-volume upload, unique-key validation, CTAS processing, incremental review detection and duplicate prevention on repeated processing.
+
+See [Performance Optimisation and 10x High-Volume Loading](docs/performance_optimisation.md) for measurements, observations and limitations.
+
+**Benchmark scope:** The 10x dataset contains synthetic records, not additional real Amazon reviews. The benchmark does not represent a complete 10x end-to-end pipeline across Bronze, Silver and Gold.
+
+## Scheduled Ingestion
+
+The project includes an APScheduler-based Python scheduler that is configured to run the existing Bronze ingestion script three times per day.
+
+| Scheduled time | Timezone |
+|---|---|
+| 06:00 | Europe/Amsterdam |
+| 12:00 | Europe/Amsterdam |
+| 18:00 | Europe/Amsterdam |
+
+The scheduler is implemented in `scripts/bronze/run_scheduled_ingestion.py`. It includes prevention of overlapping job instances, missed-run coalescing and logging to `logs/scheduled_ingestion.log`.
+
+The scheduler startup, job registration and dry-run execution have been verified. A live scheduled BigQuery ingestion has **not** been verified; the normal scheduled job invokes the loader with `--load` and therefore performs a live load when it runs.
+
+See [Scheduled Bronze Ingestion](docs/scheduled_ingestion.md) for configuration, operational instructions and test evidence.
 
 ## Gold Data Warehouse Model
 
@@ -76,25 +115,35 @@ Gold-layer validation covers duplicate reviews, invalid ratings, missing product
 
 ## Data Quality Observation
 
-Only 17.11% of product records contain brand information in the original metadata. Missing brand values are preserved as NULL rather than guessed. Reports display missing brands as Unknown.
+Only 17.11% of product records contain brand information in the original metadata. Missing brand values are preserved as NULL rather than guessed. Reports display missing brands as `Unknown`.
 
 ## Repository Structure
 
-    amazon-reviews-bigquery/
-    ├── docs/
-    ├── scripts/
-    │   └── bronze/
-    │       └── load_bronze_bigquery.py
-    ├── sql/
-    │   ├── bronze/
-    │   ├── silver/
-    │   ├── gold/
-    │   ├── analytics/
-    │   └── data_quality/
-    ├── tests/
-    ├── requirements.txt
-    ├── .gitignore
-    └── README.md
+```text
+amazon-reviews-bigquery/
+├── docs/
+│   ├── bigquery_architecture.md
+│   ├── gold_data_model.md
+│   ├── setup_and_execution.md
+│   ├── live_bronze_ingestion_test_results.md
+│   ├── scheduled_ingestion.md
+│   └── performance_optimisation.md
+├── scripts/
+│   └── bronze/
+│       ├── load_bronze_bigquery.py
+│       ├── run_scheduled_ingestion.py
+│       └── benchmark_*.py
+├── sql/
+│   ├── bronze/
+│   ├── silver/
+│   ├── gold/
+│   ├── analytics/
+│   └── data_quality/
+├── tests/
+├── requirements.txt
+├── .gitignore
+└── README.md
+```
 
 Local source data, logs, virtual environments and credentials are excluded from Git.
 
